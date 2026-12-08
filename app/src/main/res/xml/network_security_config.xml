@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Erlaubt lokale IPP-Verbindungen im Heim-WLAN (z.B. http://192.168.x.x:631/ipp/print).
+         Alle Cloud-APIs (Gemini, OpenAI, Telegram) nutzen weiterhin strikt HTTPS. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
