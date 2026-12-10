@@ -213,6 +213,11 @@ private fun AdminConfigTab(
     var homeNavMode by remember { mutableStateOf(settings.homeNavMode) }
     var homeNavDirectStart by remember { mutableStateOf(settings.homeNavDirectStart) }
 
+    // Frag die KI
+    var askAiUseGoogleSearch by remember { mutableStateOf(settings.askAiUseGoogleSearch) }
+    var askAiModel by remember { mutableStateOf(settings.askAiModel) }
+    var askAiSystemPrompt by remember { mutableStateOf(settings.askAiSystemPrompt) }
+
     // Startbildschirm-Kacheln (Reihenfolge, Bezeichnung, Aktiviert)
     var orderedToolIds by remember {
         mutableStateOf(ToolRegistry.orderedAllTools(settings).map { it.id })
@@ -293,6 +298,10 @@ private fun AdminConfigTab(
         settings.homeAddress = homeAddress
         settings.homeNavMode = homeNavMode
         settings.homeNavDirectStart = homeNavDirectStart
+
+        settings.askAiUseGoogleSearch = askAiUseGoogleSearch
+        settings.askAiModel = askAiModel
+        settings.askAiSystemPrompt = askAiSystemPrompt
 
         settings.toolOrder = orderedToolIds
         ToolRegistry.allTools.forEach { tool ->
@@ -1005,8 +1014,54 @@ private fun AdminConfigTab(
             }
         }
 
-        // 10. Kontakte Zielkonto
-        AdminSectionCard("10. Kontakte-Zielkonto") {
+        // 10. Frag die KI
+        AdminSectionCard("10. Frag die KI") {
+            Text(
+                text = "Nutzt den API-Key und Anbieter aus Abschnitt 2.",
+                fontSize = 12.sp,
+                color = Color(0xFF475569)
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Google-Suche aktivieren (Gemini)", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = "Hilft bei aktuellen Infos (Öffnungszeiten, Wetter, Preise).",
+                        fontSize = 12.sp,
+                        color = Color(0xFF64748B)
+                    )
+                }
+                Switch(
+                    checked = askAiUseGoogleSearch,
+                    onCheckedChange = { askAiUseGoogleSearch = it }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = askAiModel,
+                onValueChange = { askAiModel = it },
+                label = { Text("Eigenes Chat-Modell (optional, leer = Hauptmodell)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedTextField(
+                value = askAiSystemPrompt,
+                onValueChange = { askAiSystemPrompt = it },
+                label = { Text("Eigener System-Prompt (leer = Oma-Standard)") },
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // 11. Kontakte Zielkonto
+        AdminSectionCard("11. Kontakte-Zielkonto") {
             Text(
                 text = "Aktiv: ${if (selectedAccountName.isBlank()) "Standard (Gerät)" else "$selectedAccountName ($selectedAccountType)"}",
                 fontSize = 13.sp,
@@ -1028,7 +1083,7 @@ private fun AdminConfigTab(
         }
 
         // 9. Startbildschirm-Kacheln (Reihenfolge, Bezeichnung & Sichtbarkeit)
-        AdminSectionCard("11. Startbildschirm-Kacheln (Reihenfolge & Name)") {
+        AdminSectionCard("12. Startbildschirm-Kacheln (Reihenfolge & Name)") {
             Text(
                 text = "Reihenfolge per Pfeiltasten ändern und eigene Bezeichnungen festlegen (leer = Standard).",
                 fontSize = 12.sp,
@@ -1153,7 +1208,7 @@ private fun AdminConfigTab(
         }
 
         // 10. Admin-PIN
-        AdminSectionCard("12. Zusätzliche Admin-PIN (optional)") {
+        AdminSectionCard("13. Zusätzliche Admin-PIN (optional)") {
             OutlinedTextField(
                 value = adminPin,
                 onValueChange = { adminPin = it },

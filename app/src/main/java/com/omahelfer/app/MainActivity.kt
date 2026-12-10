@@ -31,6 +31,7 @@ import com.omahelfer.app.ui.admin.AdminSettingsScreen
 import com.omahelfer.app.ui.home.HomeScreen
 import com.omahelfer.app.ui.theme.OmaHelferTheme
 import com.omahelfer.app.ui.tools.AddContactScreen
+import com.omahelfer.app.ui.tools.AskAiScreen
 import com.omahelfer.app.ui.tools.MagnifierScreen
 import com.omahelfer.app.ui.tools.RecentWhatsAppContactsScreen
 import com.omahelfer.app.ui.tools.ScanCameraScreen
@@ -201,6 +202,20 @@ class MainActivity : ComponentActivity() {
                                 MagnifierScreen(
                                     settings = settings,
                                     onBack = {
+                                        currentScreen = AppScreen.Home
+                                    }
+                                )
+                            }
+
+                            ToolIds.ASK_AI -> {
+                                val tileTitle = settings.getToolTitle(
+                                    ToolIds.ASK_AI,
+                                    ToolRegistry.defaultTitleFor(ToolIds.ASK_AI)
+                                )
+                                AskAiScreen(
+                                    title = tileTitle,
+                                    settings = settings,
+                                    onFinish = {
                                         currentScreen = AppScreen.Home
                                     }
                                 )

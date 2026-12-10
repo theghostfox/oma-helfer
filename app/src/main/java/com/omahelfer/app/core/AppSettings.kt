@@ -236,6 +236,19 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean("home_nav_direct_start", true)
         set(value) = prefs.edit().putBoolean("home_nav_direct_start", value).apply()
 
+    // --- Frag die KI ---
+    var askAiUseGoogleSearch: Boolean
+        get() = prefs.getBoolean("ask_ai_use_google_search", true)
+        set(value) = prefs.edit().putBoolean("ask_ai_use_google_search", value).apply()
+
+    var askAiModel: String
+        get() = prefs.getString("ask_ai_model", "") ?: ""
+        set(value) = prefs.edit().putString("ask_ai_model", value.trim()).apply()
+
+    var askAiSystemPrompt: String
+        get() = prefs.getString("ask_ai_system_prompt", "") ?: ""
+        set(value) = prefs.edit().putString("ask_ai_system_prompt", value.trim()).apply()
+
     // --- Kontakte Zielkonto ---
     var contactAccountName: String
         get() = prefs.getString("contact_account_name", "") ?: ""

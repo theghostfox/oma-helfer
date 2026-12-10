@@ -124,7 +124,8 @@ fun HomeScreen(
                     tools.size == 3 -> 148.dp
                     tools.size == 4 -> 126.dp
                     tools.size == 5 -> 108.dp
-                    else -> 94.dp
+                    tools.size == 6 -> 94.dp
+                    else -> 86.dp
                 }
                 val textSize = when {
                     tools.size <= 3 -> 26.sp

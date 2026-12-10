@@ -4,6 +4,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.QuestionAnswer
 import androidx.compose.material.icons.rounded.RestaurantMenu
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.ZoomIn
@@ -13,6 +14,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 object ToolIds {
     const val ADD_CONTACT = "add_contact"
     const val WHATSAPP_NEW_CONTACT = "whatsapp_new_contact"
+    const val ASK_AI = "ask_ai"
     const val SCAN_RECIPE = "scan_recipe"
     const val SCAN_HANDWRITING = "scan_handwriting"
     const val MAGNIFIER = "magnifier"
@@ -51,6 +53,14 @@ object ToolRegistry {
             title = "WhatsApp schreiben",
             icon = Icons.Rounded.Sms,
             backgroundColor = Color(0xFF166F3B),
+            contentColor = Color.White,
+            defaultEnabled = true
+        ),
+        OmaToolDefinition(
+            id = ToolIds.ASK_AI,
+            title = "Frag die KI",
+            icon = Icons.Rounded.QuestionAnswer,
+            backgroundColor = Color(0xFF0E6BA8),
             contentColor = Color.White,
             defaultEnabled = true
         ),
