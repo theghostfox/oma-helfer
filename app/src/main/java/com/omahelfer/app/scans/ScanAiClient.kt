@@ -1,6 +1,8 @@
 package com.omahelfer.app.scans
 
 import android.util.Base64
+import com.omahelfer.app.ai.AiEndpointStage
+import com.omahelfer.app.ai.AiStageResolver
 import com.omahelfer.app.core.AiProvider
 import com.omahelfer.app.core.AppLogger
 import com.omahelfer.app.core.AppSettings
@@ -15,6 +17,7 @@ import java.util.concurrent.TimeUnit
 
 class PermanentAiException(message: String, val omaMessage: String) : Exception(message)
 class TransientAiException(message: String) : IOException(message)
+private class ContentUnreadableException(message: String, val omaMessage: String) : Exception(message)
 
 class ScanAiClient {
 
@@ -84,8 +87,8 @@ class ScanAiClient {
     }
 
     fun extractDocument(jpegBytes: ByteArray, mode: ScanMode, settings: AppSettings): ParsedScanDocument {
-        val apiKey = settings.aiApiKey
-        if (apiKey.isBlank()) {
+        val stages = AiStageResolver.buildStages(settings)
+        if (stages.isEmpty()) {
             throw PermanentAiException(
                 "Kein KI API-Key hinterlegt.",
                 "Diese Funktion ist noch nicht eingerichtet."
@@ -96,19 +99,57 @@ class ScanAiClient {
             ScanMode.RECIPE -> settings.customRecipePrompt.ifBlank { DEFAULT_RECIPE_PROMPT }
             ScanMode.HANDWRITING -> settings.customHandwritingPrompt.ifBlank { DEFAULT_HANDWRITING_PROMPT }
         }
-
         val base64Image = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
 
-        val rawResponseText = when (settings.aiProvider) {
-            AiProvider.GEMINI -> callGemini(base64Image, prompt, settings)
-            AiProvider.OPENAI_COMPATIBLE -> callOpenAiCompatible(base64Image, prompt, settings)
+        val stageErrors = mutableListOf<String>()
+        var hadTransientFailure = false
+        var lastPermanentException: PermanentAiException? = null
+
+        for ((index, stage) in stages.withIndex()) {
+            try {
+                val rawResponseText = when (stage.provider) {
+                    AiProvider.GEMINI -> callGemini(base64Image, prompt, stage)
+                    AiProvider.OPENAI_COMPATIBLE -> callOpenAiCompatible(base64Image, prompt, stage)
+                }
+
+                val parsed = parseAndValidate(rawResponseText, mode)
+                AppLogger.info("KI", "Scan erfolgreich ausgewertet über ${stage.stageLabel} (${stage.model}).")
+                return parsed
+            } catch (unreadable: ContentUnreadableException) {
+                throw PermanentAiException(unreadable.message ?: "Nicht lesbar", unreadable.omaMessage)
+            } catch (permanent: PermanentAiException) {
+                lastPermanentException = permanent
+                val msg = "${stage.stageLabel} (${stage.model}): ${permanent.message}"
+                stageErrors.add(msg)
+                if (index < stages.lastIndex) {
+                    AppLogger.warn("KI", "$msg -> wechsle auf nächste Stufe...")
+                }
+            } catch (e: Exception) {
+                hadTransientFailure = true
+                val msg = "${stage.stageLabel} (${stage.model}): ${e.message}"
+                stageErrors.add(msg)
+                if (index < stages.lastIndex) {
+                    AppLogger.warn("KI", "$msg -> wechsle auf nächste Stufe...")
+                }
+            }
         }
 
+        val combinedSummary = stageErrors.joinToString(" || ")
+        if (hadTransientFailure) {
+            throw TransientAiException("Alle ${stages.size} KI-Stufen fehlgeschlagen: $combinedSummary")
+        }
+        throw PermanentAiException(
+            "Alle ${stages.size} KI-Stufen fehlgeschlagen: $combinedSummary",
+            lastPermanentException?.omaMessage ?: "Der Dienst hat einen Fehler gemeldet."
+        )
+    }
+
+    private fun parseAndValidate(rawResponseText: String, mode: ScanMode): ParsedScanDocument {
         return when (mode) {
             ScanMode.RECIPE -> {
                 val parsed = parseRecipeJson(rawResponseText)
                 if (!parsed.isRecipe || (parsed.ingredientGroups.isEmpty() && parsed.steps.isEmpty())) {
-                    throw PermanentAiException(
+                    throw ContentUnreadableException(
                         "KI erkannte kein lesbares Rezept im Foto.",
                         "Das Rezept war nicht gut lesbar. Bitte nochmal fotografieren."
                     )
@@ -119,7 +160,7 @@ class ScanAiClient {
                 val parsed = parseHandwritingJson(rawResponseText)
                 val hasContent = parsed.sections.any { it.paragraphs.isNotEmpty() || it.bullets.isNotEmpty() }
                 if (!parsed.isReadableText || !hasContent) {
-                    throw PermanentAiException(
+                    throw ContentUnreadableException(
                         "KI erkannte keinen lesbaren handgeschriebenen Text im Foto.",
                         "Die Schrift war nicht gut lesbar. Bitte nochmal fotografieren."
                     )
@@ -129,14 +170,14 @@ class ScanAiClient {
         }
     }
 
-    fun testConnection(settings: AppSettings): String {
-        if (settings.aiApiKey.isBlank()) {
+    fun testStage(stage: AiEndpointStage): String {
+        if (stage.apiKey.isBlank()) {
             throw IllegalStateException("Bitte zuerst einen API-Key eintragen.")
         }
         val start = System.currentTimeMillis()
-        when (settings.aiProvider) {
+        when (stage.provider) {
             AiProvider.GEMINI -> {
-                val model = settings.aiModel.ifBlank { AppSettings.DEFAULT_GEMINI_MODEL }
+                val model = stage.model.ifBlank { AppSettings.DEFAULT_GEMINI_MODEL }
                 val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
                 val payload = JSONObject().put(
                     "contents",
@@ -149,7 +190,7 @@ class ScanAiClient {
                 )
                 val req = Request.Builder()
                     .url(url)
-                    .header("x-goog-api-key", settings.aiApiKey)
+                    .header("x-goog-api-key", stage.apiKey)
                     .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
@@ -158,15 +199,18 @@ class ScanAiClient {
                         throw IllegalStateException("HTTP ${resp.code}: ${body.take(300)}")
                     }
                     val ms = System.currentTimeMillis() - start
-                    return "Gemini ($model) erreichbar (${ms} ms)."
+                    return "${stage.stageLabel}: Gemini ($model) erreichbar (${ms} ms)."
                 }
             }
             AiProvider.OPENAI_COMPATIBLE -> {
-                val baseUrl = settings.aiBaseUrl.trimEnd('/')
-                val model = settings.aiModel.ifBlank { "gpt-4o-mini" }
+                val baseUrl = stage.baseUrl.trimEnd('/')
+                if (baseUrl.isBlank()) {
+                    throw IllegalStateException("Bitte zuerst eine Base-URL eintragen.")
+                }
+                val model = stage.model.ifBlank { AiStageResolver.defaultModelFor(stage.provider, baseUrl) }
                 val payload = JSONObject()
                     .put("model", model)
-                    .put("max_tokens", 10)
+                    .put("max_tokens", 12)
                     .put(
                         "messages",
                         JSONArray().put(
@@ -175,18 +219,19 @@ class ScanAiClient {
                                 .put("content", "Antworte nur mit: OK")
                         )
                     )
-                val req = Request.Builder()
+                val reqBuilder = Request.Builder()
                     .url("$baseUrl/chat/completions")
-                    .header("Authorization", "Bearer ${settings.aiApiKey}")
+                    .header("Authorization", "Bearer ${stage.apiKey}")
                     .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
+                addOptionalProviderHeaders(reqBuilder, baseUrl)
+
+                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         throw IllegalStateException("HTTP ${resp.code}: ${body.take(300)}")
                     }
                     val ms = System.currentTimeMillis() - start
-                    return "API ($model) erreichbar (${ms} ms)."
+                    return "${stage.stageLabel}: API ($model) erreichbar (${ms} ms)."
                 }
             }
         }
@@ -194,17 +239,16 @@ class ScanAiClient {
 
     /**
      * Ruft die aktuell für diesen API-Key freigeschalteten Modelle direkt von der API ab.
-     * Dadurch muss man Modell-IDs nicht raten.
      */
-    fun fetchAvailableModels(settings: AppSettings): List<String> {
-        if (settings.aiApiKey.isBlank()) {
+    fun fetchAvailableModels(provider: AiProvider, apiKey: String, baseUrl: String): List<String> {
+        if (apiKey.isBlank()) {
             throw IllegalStateException("Bitte zuerst einen API-Key eintragen.")
         }
-        return when (settings.aiProvider) {
+        return when (provider) {
             AiProvider.GEMINI -> {
                 val req = Request.Builder()
                     .url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100")
-                    .header("x-goog-api-key", settings.aiApiKey)
+                    .header("x-goog-api-key", apiKey)
                     .get()
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
@@ -233,39 +277,61 @@ class ScanAiClient {
                             }
                         }
                     }
-                    // Flash-Modelle ganz nach vorne sortieren
                     result.sortedWith(
                         compareByDescending<String> { it.contains("flash", ignoreCase = true) }
                             .thenByDescending { it }
-                    ).take(15)
+                    ).take(18)
                 }
             }
             AiProvider.OPENAI_COMPATIBLE -> {
-                val baseUrl = settings.aiBaseUrl.trimEnd('/')
-                val req = Request.Builder()
-                    .url("$baseUrl/models")
-                    .header("Authorization", "Bearer ${settings.aiApiKey}")
+                val cleanUrl = baseUrl.trim().trimEnd('/')
+                if (cleanUrl.isBlank()) {
+                    throw IllegalStateException("Bitte zuerst eine Base-URL eintragen.")
+                }
+                val reqBuilder = Request.Builder()
+                    .url("$cleanUrl/models")
+                    .header("Authorization", "Bearer $apiKey")
                     .get()
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
+                addOptionalProviderHeaders(reqBuilder, cleanUrl)
+
+                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         throw IllegalStateException("HTTP ${resp.code}: ${body.take(250)}")
                     }
                     val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
-                    val result = mutableListOf<String>()
+                    val allIds = mutableListOf<String>()
                     for (i in 0 until data.length()) {
                         val id = data.getJSONObject(i).optString("id", "").trim()
-                        if (id.isNotBlank()) result.add(id)
+                        if (id.isNotBlank()) allIds.add(id)
                     }
-                    result.sorted().take(20)
+                    if (AiStageResolver.isOpenRouter(cleanUrl)) {
+                        val freeOnes = allIds
+                            .filter { it == AiStageResolver.OPENROUTER_FREE_MODEL || it.endsWith(":free", ignoreCase = true) }
+                            .sortedWith(
+                                compareByDescending<String> { it == AiStageResolver.OPENROUTER_FREE_MODEL }
+                                    .thenByDescending {
+                                        it.contains("vision", ignoreCase = true) ||
+                                            it.contains("vl", ignoreCase = true) ||
+                                            it.contains("gemma", ignoreCase = true) ||
+                                            it.contains("gemini", ignoreCase = true)
+                                    }
+                                    .thenBy { it }
+                            )
+                        val result = LinkedHashSet<String>()
+                        result.add(AiStageResolver.OPENROUTER_FREE_MODEL)
+                        result.addAll(freeOnes)
+                        result.take(20)
+                    } else {
+                        allIds.sorted().take(20)
+                    }
                 }
             }
         }
     }
 
-    private fun callGemini(base64Image: String, prompt: String, settings: AppSettings): String {
-        val model = settings.aiModel.ifBlank { AppSettings.DEFAULT_GEMINI_MODEL }
+    private fun callGemini(base64Image: String, prompt: String, stage: AiEndpointStage): String {
+        val model = stage.model.ifBlank { AppSettings.DEFAULT_GEMINI_MODEL }
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
 
         val parts = JSONArray()
@@ -290,11 +356,11 @@ class ScanAiClient {
 
         val request = Request.Builder()
             .url(url)
-            .header("x-goog-api-key", settings.aiApiKey)
+            .header("x-goog-api-key", stage.apiKey)
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
-        AppLogger.info("KI", "Sende Scan-Foto an Gemini ($model)...")
+        AppLogger.info("KI", "${stage.stageLabel}: Sende Scan-Foto an Gemini ($model)...")
         httpClient.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             handleHttpStatus(response.code, body, "Gemini")
@@ -303,10 +369,7 @@ class ScanAiClient {
             val candidates = root.optJSONArray("candidates")
                 ?: throw TransientAiException("Gemini lieferte keine candidates: ${body.take(250)}")
             if (candidates.length() == 0) {
-                throw PermanentAiException(
-                    "Gemini lieferte leere Antwort (evtl. Filter).",
-                    "Das Foto konnte nicht ausgewertet werden."
-                )
+                throw TransientAiException("Gemini lieferte leere Antwort (evtl. Filter).")
             }
             val contentParts = candidates.getJSONObject(0)
                 .optJSONObject("content")
@@ -325,10 +388,74 @@ class ScanAiClient {
         }
     }
 
-    private fun callOpenAiCompatible(base64Image: String, prompt: String, settings: AppSettings): String {
-        val baseUrl = settings.aiBaseUrl.trimEnd('/')
-        val model = settings.aiModel.ifBlank { "gpt-4o-mini" }
+    private fun callOpenAiCompatible(base64Image: String, prompt: String, stage: AiEndpointStage): String {
+        val baseUrl = stage.baseUrl.trimEnd('/')
+        val model = stage.model.ifBlank { AiStageResolver.defaultModelFor(stage.provider, baseUrl) }
 
+        val first = executeOpenAiVisionCall(
+            baseUrl = baseUrl,
+            apiKey = stage.apiKey,
+            model = model,
+            base64Image = base64Image,
+            prompt = prompt,
+            useJsonResponseFormat = true,
+            stageLabel = stage.stageLabel
+        )
+
+        // Manche OpenRouter-/Gratis-Modelle lehnen response_format=json_object mit HTTP 400/422 ab
+        val (httpCode, body) = if (first.first == 400 || first.first == 422) {
+            AppLogger.warn(
+                "KI",
+                "${stage.stageLabel} ($model) lehnte json_object ab (HTTP ${first.first}) – wiederhole ohne response_format."
+            )
+            executeOpenAiVisionCall(
+                baseUrl = baseUrl,
+                apiKey = stage.apiKey,
+                model = model,
+                base64Image = base64Image,
+                prompt = prompt,
+                useJsonResponseFormat = false,
+                stageLabel = stage.stageLabel
+            )
+        } else {
+            first
+        }
+
+        handleHttpStatus(httpCode, body, "OpenAI-API")
+
+        val root = JSONObject(body)
+        val choices = root.optJSONArray("choices")
+            ?: throw TransientAiException("API lieferte keine choices: ${body.take(250)}")
+        if (choices.length() == 0) {
+            throw TransientAiException("API lieferte leere choices.")
+        }
+        val msgObj = choices.getJSONObject(0).getJSONObject("message")
+        val contentAny = msgObj.opt("content")
+        return when (contentAny) {
+            is String -> contentAny
+            is JSONArray -> {
+                val sb = StringBuilder()
+                for (i in 0 until contentAny.length()) {
+                    val part = contentAny.optJSONObject(i)
+                    if (part != null && part.has("text")) {
+                        sb.append(part.optString("text", ""))
+                    }
+                }
+                sb.toString()
+            }
+            else -> throw TransientAiException("API lieferte leeren message.content.")
+        }
+    }
+
+    private fun executeOpenAiVisionCall(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        base64Image: String,
+        prompt: String,
+        useJsonResponseFormat: Boolean,
+        stageLabel: String
+    ): Pair<Int, String> {
         val contentArray = JSONArray()
             .put(JSONObject().put("type", "text").put("text", prompt))
             .put(
@@ -343,7 +470,6 @@ class ScanAiClient {
         val payload = JSONObject()
             .put("model", model)
             .put("temperature", 0.15)
-            .put("response_format", JSONObject().put("type", "json_object"))
             .put(
                 "messages",
                 JSONArray().put(
@@ -352,27 +478,26 @@ class ScanAiClient {
                         .put("content", contentArray)
                 )
             )
+        if (useJsonResponseFormat) {
+            payload.put("response_format", JSONObject().put("type", "json_object"))
+        }
 
-        val request = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url("$baseUrl/chat/completions")
-            .header("Authorization", "Bearer ${settings.aiApiKey}")
+            .header("Authorization", "Bearer $apiKey")
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
+        addOptionalProviderHeaders(reqBuilder, baseUrl)
 
-        AppLogger.info("KI", "Sende Scan-Foto an OpenAI-kompatible API ($model)...")
-        httpClient.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            handleHttpStatus(response.code, body, "OpenAI-API")
+        AppLogger.info("KI", "$stageLabel: Sende Scan-Foto an OpenAI-kompatible API ($model, jsonFmt=$useJsonResponseFormat)...")
+        httpClient.newCall(reqBuilder.build()).execute().use { response ->
+            return Pair(response.code, response.body?.string().orEmpty())
+        }
+    }
 
-            val root = JSONObject(body)
-            val choices = root.optJSONArray("choices")
-                ?: throw TransientAiException("API lieferte keine choices: ${body.take(250)}")
-            if (choices.length() == 0) {
-                throw TransientAiException("API lieferte leere choices.")
-            }
-            return choices.getJSONObject(0)
-                .getJSONObject("message")
-                .getString("content")
+    private fun addOptionalProviderHeaders(builder: Request.Builder, baseUrl: String) {
+        if (AiStageResolver.isOpenRouter(baseUrl)) {
+            builder.header("HTTP-Referer", "https://github.com/oma-helfer")
+            builder.header("X-Title", "Oma-Helfer")
         }
     }
 
@@ -478,7 +603,6 @@ class ScanAiClient {
             }
         }
 
-        // Fallback falls das Modell ein einfaches "text"-Feld statt "abschnitte" geliefert hat
         if (sections.isEmpty()) {
             val plainText = json.optString("text", "").trim()
             if (plainText.isNotBlank()) {

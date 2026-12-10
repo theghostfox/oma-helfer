@@ -13,18 +13,18 @@ Eine extrem einfache, ruhige Android-App für den Alltag mit großen Schaltfläc
    - **Listen-Modus (in den Einstellungen umschaltbar):** Zeigt die zuletzt gespeicherten Kontakte als große Auswahlliste
 
 3. **Frag die KI**
-   - Einfacher 4-Schritte-Ablauf über die bereits eingerichtete KI-API (Google Gemini oder OpenAI-kompatibel):
-     1. Wahl zwischen **„Mit Foto“** oder **„Ohne Foto“**
-     2. Optional direkte 1-Klick-Kamera, dann schlichtes Textfeld + großer **„Absenden“**-Knopf
-     3. Gut lesbare, einfache Antwort im Chat (ohne Markdown-Sonderzeichen)
-     4. Unten nur **„Rückfrage stellen“** (behält Chatverlauf & Foto bei) und **„Fertig“** (zurück zum Startbildschirm)
-   - Optionale **Google-Suche (Search Grounding)** für aktuelle Fragen in den Admin-Einstellungen aktivierbar
+   - Einfacher 4-Schritte-Ablauf: **„Mit Foto“** oder **„Ohne Foto“** → Kamera/Textfeld → große, ruhige Antwort ohne Markdown → **„Rückfrage stellen“** oder **„Fertig“**
+   - Nutzt automatisch das **3-Stufen-API-Fallback** (inkl. optionaler Google-Suche bei Gemini-Stufen)
 
-4. **Rezept fotografieren**
-   - Sofortige 1-Klick-Kamera → KI-Auswertung → druckbares A4-Rezept-PDF → stiller Versand (E-Mail / Telegram / Webhook) und optional direkter WLAN-Druck (IPP)
+4. **Rezept fotografieren & Handschrift fotografieren**
+   - Zwei separate Kacheln mit sofortiger 1-Klick-Kamera
+   - Hintergrund-Pipeline (`WorkManager`) mit **3-Stufen-API-Fallback** → druckbares A4-PDF → stiller Versand (E-Mail / Telegram / Webhook) und optional direkter WLAN-Druck (IPP)
 
-5. **Handschrift fotografieren**
-   - Eigene Kachel mit demselben 1-Klick-Hintergrund-Ablauf für handgeschriebene Briefe, Notizen, Zettel und Listen
+5. **3-Stufen-KI-Fallback (automatisch & unsichtbar für Oma)**
+   - **Stufe 1:** Haupt-API (z. B. Google Gemini Flash)
+   - **Stufe 2 (optional):** Zweites Modell beim selben Anbieter (z. B. Flash-Lite)
+   - **Stufe 3 (optional):** Fallback-Anbieter mit eigenem Key (1-Klick-Presets für **OpenRouter `openrouter/free`**, **Mistral** oder zweiten Gemini-Key)
+   - Bei Rate-Limits (`HTTP 429`), Überlastung (`HTTP 503/5xx`) oder Fehlern springt die App automatisch zur nächsten Stufe weiter
 
 6. **Standbild-Lupe**
    - Sofortige Vollbild-Kamera mit voreinstellbarem Standard-Zoom (**2x**, **3x** oder **5x**), optionalen Zoom-Tasten, Licht-Schalter und **„Bild anhalten / Weiter“** ohne Galerie-Speicherung

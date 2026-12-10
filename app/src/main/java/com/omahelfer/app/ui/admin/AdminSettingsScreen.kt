@@ -70,6 +70,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.omahelfer.app.contacts.ContactRepository
+import com.omahelfer.app.ai.AiEndpointStage
+import com.omahelfer.app.ai.AiStageResolver
 import com.omahelfer.app.core.AiProvider
 import com.omahelfer.app.core.AppLogger
 import com.omahelfer.app.core.AppSettings
@@ -171,6 +173,16 @@ private fun AdminConfigTab(
     var customHandwritingPrompt by remember { mutableStateOf(settings.customHandwritingPrompt) }
     var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
 
+    // KI-API Stufe 2 & Stufe 3 (Fallback)
+    var aiStage2Model by remember { mutableStateOf(settings.aiStage2Model) }
+    var fallbackEnabled by remember { mutableStateOf(settings.fallbackEnabled) }
+    var fallbackProvider by remember { mutableStateOf(settings.fallbackProvider) }
+    var fallbackApiKey by remember { mutableStateOf(settings.fallbackApiKey) }
+    var showFallbackKey by remember { mutableStateOf(false) }
+    var fallbackBaseUrl by remember { mutableStateOf(settings.fallbackBaseUrl) }
+    var fallbackModel by remember { mutableStateOf(settings.fallbackModel) }
+    var fetchedFallbackModels by remember { mutableStateOf<List<String>>(emptyList()) }
+
     var smtpEnabled by remember { mutableStateOf(settings.smtpEnabled) }
     var smtpHost by remember { mutableStateOf(settings.smtpHost) }
     var smtpPort by remember { mutableStateOf(settings.smtpPort.toString()) }
@@ -263,6 +275,12 @@ private fun AdminConfigTab(
         settings.aiModel = aiModel
         settings.aiBaseUrl = aiBaseUrl
         settings.customRecipePrompt = customRecipePrompt
+        settings.aiStage2Model = aiStage2Model
+        settings.fallbackEnabled = fallbackEnabled
+        settings.fallbackProvider = fallbackProvider
+        settings.fallbackApiKey = fallbackApiKey
+        settings.fallbackBaseUrl = fallbackBaseUrl
+        settings.fallbackModel = fallbackModel
         settings.customHandwritingPrompt = customHandwritingPrompt
 
         settings.smtpEnabled = smtpEnabled
@@ -349,8 +367,15 @@ private fun AdminConfigTab(
             }
         }
 
-        // 2. KI-API (Rezepte & Handschrift)
-        AdminSectionCard("2. KI-API (Rezepte & Handschrift)") {
+        // 2. KI-API (3-Stufen-Fallback)
+        AdminSectionCard("2. KI-API (3-Stufen-Fallback)") {
+            Text(
+                text = "Stufe 1: Haupt-API",
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                color = Color(0xFF1E293B)
+            )
+            Spacer(modifier = Modifier.height(6.dp))
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -361,10 +386,10 @@ private fun AdminConfigTab(
                         onClick = {
                             provider = p
                             fetchedModels = emptyList()
-                            if (p == AiProvider.GEMINI && (aiModel.isBlank() || aiModel.startsWith("gpt"))) {
+                            if (p == AiProvider.GEMINI && (aiModel.isBlank() || aiModel.startsWith("gpt") || aiModel.contains("/"))) {
                                 aiModel = AppSettings.DEFAULT_GEMINI_MODEL
                             } else if (p == AiProvider.OPENAI_COMPATIBLE && aiModel.startsWith("gemini")) {
-                                aiModel = "gpt-4o-mini"
+                                aiModel = AiStageResolver.defaultModelFor(p, aiBaseUrl)
                             }
                         },
                         label = { Text(p.displayName) }
@@ -376,7 +401,7 @@ private fun AdminConfigTab(
             OutlinedTextField(
                 value = apiKey,
                 onValueChange = { apiKey = it },
-                label = { Text("API-Key") },
+                label = { Text("API-Key (Stufe 1 & 2)") },
                 singleLine = true,
                 visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth()
@@ -391,7 +416,7 @@ private fun AdminConfigTab(
                 OutlinedTextField(
                     value = aiBaseUrl,
                     onValueChange = { aiBaseUrl = it },
-                    label = { Text("Base-URL (z.B. https://api.openai.com/v1)") },
+                    label = { Text("Base-URL (z.B. https://openrouter.ai/api/v1)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -401,14 +426,14 @@ private fun AdminConfigTab(
             OutlinedTextField(
                 value = aiModel,
                 onValueChange = { aiModel = it },
-                label = { Text("Modell-ID (oder unten live laden)") },
+                label = { Text("Stufe 1 Modell-ID (oder unten laden)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
 
             if (fetchedModels.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
-                Text("Verfügbare Modelle (antippen zum Wählen):", fontSize = 12.sp, color = Color(0xFF475569))
+                Text("Für Stufe 1 antippen:", fontSize = 12.sp, color = Color(0xFF475569))
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -430,10 +455,10 @@ private fun AdminConfigTab(
                     onClick = {
                         saveAll()
                         isTesting = true
-                        statusBanner = "Lade verfügbare Modelle..."
+                        statusBanner = "Lade verfügbare Modelle (Stufe 1/2)..."
                         scope.launch {
                             val result = withContext(Dispatchers.IO) {
-                                runCatching { ScanAiClient().fetchAvailableModels(settings) }
+                                runCatching { ScanAiClient().fetchAvailableModels(provider, apiKey, aiBaseUrl) }
                             }
                             isTesting = false
                             result.fold(
@@ -442,7 +467,7 @@ private fun AdminConfigTab(
                                     statusBanner = if (list.isEmpty()) {
                                         "Keine passenden Modelle gemeldet."
                                     } else {
-                                        "${list.size} Modelle geladen – bitte oben auswählen."
+                                        "${list.size} Modelle geladen – oben für Stufe 1 oder unten für Stufe 2 auswählen."
                                     }
                                 },
                                 onFailure = { err ->
@@ -460,25 +485,295 @@ private fun AdminConfigTab(
                     onClick = {
                         saveAll()
                         isTesting = true
-                        statusBanner = "Teste KI-Verbindung..."
+                        statusBanner = "Teste Stufe 1..."
                         scope.launch {
+                            val stage1 = AiEndpointStage(
+                                stageLabel = "Stufe 1",
+                                provider = provider,
+                                apiKey = apiKey,
+                                model = aiModel,
+                                baseUrl = aiBaseUrl
+                            )
                             val result = withContext(Dispatchers.IO) {
-                                runCatching { ScanAiClient().testConnection(settings) }
+                                runCatching { ScanAiClient().testStage(stage1) }
                             }
                             isTesting = false
                             statusBanner = result.fold(
                                 onSuccess = { "OK: $it" },
-                                onFailure = { "KI-Fehler: ${it.message}" }
+                                onFailure = { "Stufe 1 Fehler: ${it.message}" }
                             )
                         }
                     },
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Testen")
+                    Text("Stufe 1 testen")
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
+            // --- Stufe 2 ---
+            Text(
+                text = "Stufe 2: 2. Modell beim selben Anbieter (optional)",
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                color = Color(0xFF1E293B)
+            )
+            Text(
+                text = "Wird automatisch versucht, wenn Stufe 1 überlastet oder am Limit ist.",
+                fontSize = 12.sp,
+                color = Color(0xFF64748B)
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedTextField(
+                value = aiStage2Model,
+                onValueChange = { aiStage2Model = it },
+                label = { Text("Stufe 2 Modell-ID (leer = aus, z.B. Flash-Lite)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (fetchedModels.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text("Für Stufe 2 antippen:", fontSize = 12.sp, color = Color(0xFF475569))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    fetchedModels.forEach { m ->
+                        FilterChip(
+                            selected = aiStage2Model == m,
+                            onClick = { aiStage2Model = m },
+                            label = { Text(m, fontSize = 12.sp) }
+                        )
+                    }
+                }
+            }
+
+            if (aiStage2Model.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    enabled = !isTesting,
+                    onClick = {
+                        saveAll()
+                        isTesting = true
+                        statusBanner = "Teste Stufe 2..."
+                        scope.launch {
+                            val stage2 = AiEndpointStage(
+                                stageLabel = "Stufe 2",
+                                provider = provider,
+                                apiKey = apiKey,
+                                model = aiStage2Model,
+                                baseUrl = aiBaseUrl
+                            )
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching { ScanAiClient().testStage(stage2) }
+                            }
+                            isTesting = false
+                            statusBanner = result.fold(
+                                onSuccess = { "OK: $it" },
+                                onFailure = { "Stufe 2 Fehler: ${it.message}" }
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Stufe 2 testen")
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
+            // --- Stufe 3 ---
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Stufe 3: Fallback-Anbieter",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = Color(0xFF1E293B)
+                    )
+                    Text(
+                        text = "Greift automatisch, wenn Stufe 1 & 2 fehlschlagen (z.B. OpenRouter).",
+                        fontSize = 12.sp,
+                        color = Color(0xFF64748B)
+                    )
+                }
+                Switch(
+                    checked = fallbackEnabled,
+                    onCheckedChange = { fallbackEnabled = it }
+                )
+            }
+
+            if (fallbackEnabled) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("Schnellauswahl:", fontSize = 12.sp, color = Color(0xFF475569))
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = fallbackProvider == AiProvider.OPENAI_COMPATIBLE &&
+                            AiStageResolver.isOpenRouter(fallbackBaseUrl),
+                        onClick = {
+                            fallbackProvider = AiProvider.OPENAI_COMPATIBLE
+                            fallbackBaseUrl = AiStageResolver.OPENROUTER_BASE_URL
+                            fallbackModel = AiStageResolver.OPENROUTER_FREE_MODEL
+                            fetchedFallbackModels = emptyList()
+                        },
+                        label = { Text("OpenRouter (Gratis)") }
+                    )
+                    FilterChip(
+                        selected = fallbackProvider == AiProvider.OPENAI_COMPATIBLE &&
+                            fallbackBaseUrl.contains("mistral.ai", ignoreCase = true),
+                        onClick = {
+                            fallbackProvider = AiProvider.OPENAI_COMPATIBLE
+                            fallbackBaseUrl = AiStageResolver.MISTRAL_BASE_URL
+                            fallbackModel = AiStageResolver.MISTRAL_DEFAULT_MODEL
+                            fetchedFallbackModels = emptyList()
+                        },
+                        label = { Text("Mistral (Gratis)") }
+                    )
+                    FilterChip(
+                        selected = fallbackProvider == AiProvider.GEMINI,
+                        onClick = {
+                            fallbackProvider = AiProvider.GEMINI
+                            if (fallbackModel.isBlank() || fallbackModel.contains("/")) {
+                                fallbackModel = AppSettings.DEFAULT_GEMINI_MODEL
+                            }
+                            fetchedFallbackModels = emptyList()
+                        },
+                        label = { Text("Gemini (2. Key)") }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = fallbackApiKey,
+                    onValueChange = { fallbackApiKey = it },
+                    label = { Text("Fallback API-Key (z.B. sk-or-v1-...)") },
+                    singleLine = true,
+                    visualTransformation = if (showFallbackKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = showFallbackKey, onCheckedChange = { showFallbackKey = it })
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Fallback-Key anzeigen", fontSize = 13.sp)
+                }
+
+                if (fallbackProvider == AiProvider.OPENAI_COMPATIBLE) {
+                    OutlinedTextField(
+                        value = fallbackBaseUrl,
+                        onValueChange = { fallbackBaseUrl = it },
+                        label = { Text("Fallback Base-URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+
+                OutlinedTextField(
+                    value = fallbackModel,
+                    onValueChange = { fallbackModel = it },
+                    label = { Text("Fallback Modell-ID (z.B. openrouter/free)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (fetchedFallbackModels.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text("Verfügbare Fallback-Modelle:", fontSize = 12.sp, color = Color(0xFF475569))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        fetchedFallbackModels.forEach { m ->
+                            FilterChip(
+                                selected = fallbackModel == m,
+                                onClick = { fallbackModel = m },
+                                label = { Text(m, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        enabled = !isTesting,
+                        onClick = {
+                            saveAll()
+                            isTesting = true
+                            statusBanner = "Lade Fallback-Modelle..."
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        ScanAiClient().fetchAvailableModels(
+                                            fallbackProvider,
+                                            fallbackApiKey,
+                                            fallbackBaseUrl
+                                        )
+                                    }
+                                }
+                                isTesting = false
+                                res.fold(
+                                    onSuccess = { list ->
+                                        fetchedFallbackModels = list
+                                        statusBanner = if (list.isEmpty()) {
+                                            "Keine Fallback-Modelle gemeldet."
+                                        } else {
+                                            "${list.size} Fallback-Modelle geladen."
+                                        }
+                                    },
+                                    onFailure = { err ->
+                                        statusBanner = "Fallback-Modelle Fehler: ${err.message}"
+                                    }
+                                )
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Modelle laden")
+                    }
+                    OutlinedButton(
+                        enabled = !isTesting,
+                        onClick = {
+                            saveAll()
+                            isTesting = true
+                            statusBanner = "Teste Stufe 3 (Fallback)..."
+                            scope.launch {
+                                val stage3 = AiEndpointStage(
+                                    stageLabel = "Stufe 3",
+                                    provider = fallbackProvider,
+                                    apiKey = fallbackApiKey,
+                                    model = fallbackModel,
+                                    baseUrl = fallbackBaseUrl
+                                )
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching { ScanAiClient().testStage(stage3) }
+                                }
+                                isTesting = false
+                                statusBanner = res.fold(
+                                    onSuccess = { "OK: $it" },
+                                    onFailure = { "Stufe 3 Fehler: ${it.message}" }
+                                )
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Stufe 3 testen")
+                    }
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
             OutlinedTextField(
                 value = customRecipePrompt,
                 onValueChange = { customRecipePrompt = it },
@@ -1017,7 +1312,7 @@ private fun AdminConfigTab(
         // 10. Frag die KI
         AdminSectionCard("10. Frag die KI") {
             Text(
-                text = "Nutzt den API-Key und Anbieter aus Abschnitt 2.",
+                text = "Nutzt automatisch die 3-Stufen-KI-Kette aus Abschnitt 2.",
                 fontSize = 12.sp,
                 color = Color(0xFF475569)
             )

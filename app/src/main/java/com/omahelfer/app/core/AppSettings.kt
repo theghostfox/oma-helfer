@@ -98,6 +98,32 @@ class AppSettings(context: Context) {
         get() = prefs.getString("ai_base_url", "https://api.openai.com/v1") ?: "https://api.openai.com/v1"
         set(value) = prefs.edit().putString("ai_base_url", value.trim()).apply()
 
+    // --- KI-API Stufe 2 (2. Modell beim selben Anbieter, optional) ---
+    var aiStage2Model: String
+        get() = prefs.getString("ai_stage2_model", "") ?: ""
+        set(value) = prefs.edit().putString("ai_stage2_model", value.trim()).apply()
+
+    // --- KI-API Stufe 3 (Fallback-Anbieter, Standard: OpenRouter Gratis) ---
+    var fallbackEnabled: Boolean
+        get() = prefs.getBoolean("ai_fallback_enabled", false)
+        set(value) = prefs.edit().putBoolean("ai_fallback_enabled", value).apply()
+
+    var fallbackProvider: AiProvider
+        get() = AiProvider.fromId(prefs.getString("ai_fallback_provider", AiProvider.OPENAI_COMPATIBLE.id))
+        set(value) = prefs.edit().putString("ai_fallback_provider", value.id).apply()
+
+    var fallbackApiKey: String
+        get() = prefs.getString("ai_fallback_api_key", "") ?: ""
+        set(value) = prefs.edit().putString("ai_fallback_api_key", value.trim()).apply()
+
+    var fallbackBaseUrl: String
+        get() = prefs.getString("ai_fallback_base_url", "https://openrouter.ai/api/v1") ?: "https://openrouter.ai/api/v1"
+        set(value) = prefs.edit().putString("ai_fallback_base_url", value.trim()).apply()
+
+    var fallbackModel: String
+        get() = prefs.getString("ai_fallback_model", "openrouter/free") ?: "openrouter/free"
+        set(value) = prefs.edit().putString("ai_fallback_model", value.trim()).apply()
+
     var customRecipePrompt: String
         get() = prefs.getString("custom_recipe_prompt", "") ?: ""
         set(value) = prefs.edit().putString("custom_recipe_prompt", value.trim()).apply()

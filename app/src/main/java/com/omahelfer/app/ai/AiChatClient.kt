@@ -22,8 +22,8 @@ data class AiChatTurn(
 class AiChatException(val omaMessage: String, technicalMessage: String) : Exception(technicalMessage)
 
 /**
- * Mehrstufiger Chat-Client für "Frag die KI" (mit optionalem Foto und optionaler Google-Suche).
- * Nutzt direkt die in den Admin-Einstellungen konfigurierte KI-API (Gemini oder OpenAI-kompatibel).
+ * Mehrstufiger Chat-Client für "Frag die KI" (mit optionalem Foto, optionaler Google-Suche
+ * und automatischem 3-Stufen-API-Fallback).
  */
 class AiChatClient {
 
@@ -47,8 +47,11 @@ class AiChatClient {
     }
 
     fun sendChat(turns: List<AiChatTurn>, settings: AppSettings): String {
-        val apiKey = settings.aiApiKey
-        if (apiKey.isBlank()) {
+        val stages = AiStageResolver.buildStages(
+            settings = settings,
+            primaryModelOverride = settings.askAiModel
+        )
+        if (stages.isEmpty()) {
             throw AiChatException(
                 "Frag die KI ist noch nicht eingerichtet.",
                 "Kein KI API-Key hinterlegt."
@@ -62,65 +65,90 @@ class AiChatClient {
         }
 
         val systemPrompt = settings.askAiSystemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
-        val rawAnswer = try {
-            when (settings.aiProvider) {
-                AiProvider.GEMINI -> callGeminiChat(turns, systemPrompt, settings)
-                AiProvider.OPENAI_COMPATIBLE -> callOpenAiChat(turns, systemPrompt, settings)
+        var lastException: AiChatException? = null
+
+        for ((index, stage) in stages.withIndex()) {
+            try {
+                val rawAnswer = when (stage.provider) {
+                    AiProvider.GEMINI -> callGeminiChat(turns, systemPrompt, stage, settings.askAiUseGoogleSearch)
+                    AiProvider.OPENAI_COMPATIBLE -> callOpenAiChat(turns, systemPrompt, stage)
+                }
+                val cleaned = cleanMarkdownForOma(rawAnswer)
+                if (cleaned.isNotBlank()) {
+                    AppLogger.info("FragKI", "Antwort erhalten über ${stage.stageLabel} (${stage.model}).")
+                    return cleaned
+                }
+                throw AiChatException(
+                    "Es kam leider keine Antwort zurück. Bitte nochmal versuchen.",
+                    "${stage.stageLabel} (${stage.model}) lieferte leere Antwort."
+                )
+            } catch (chatErr: AiChatException) {
+                lastException = chatErr
+                if (index < stages.lastIndex) {
+                    AppLogger.warn("FragKI", "${stage.stageLabel} (${stage.model}) fehlgeschlagen: ${chatErr.message} -> wechsle auf nächste Stufe...")
+                } else {
+                    AppLogger.error("FragKI", "Letzte Stufe ${stage.stageLabel} (${stage.model}) fehlgeschlagen: ${chatErr.message}")
+                }
+            } catch (io: IOException) {
+                val wrapped = AiChatException(
+                    "Keine Verbindung. Bitte Internet prüfen und nochmal versuchen.",
+                    "${stage.stageLabel} IOException: ${io.message}"
+                )
+                lastException = wrapped
+                if (index < stages.lastIndex) {
+                    AppLogger.warn("FragKI", "${stage.stageLabel} Netzwerkfehler (${io.message}) -> wechsle auf nächste Stufe...")
+                } else {
+                    AppLogger.error("FragKI", "Netzwerkfehler bei letzter Stufe ${stage.stageLabel}", io)
+                }
+            } catch (e: Exception) {
+                val wrapped = AiChatException(
+                    "Das hat leider nicht geklappt. Bitte nochmal versuchen.",
+                    "${stage.stageLabel} ${e.javaClass.simpleName}: ${e.message}"
+                )
+                lastException = wrapped
+                if (index < stages.lastIndex) {
+                    AppLogger.warn("FragKI", "${stage.stageLabel} Fehler (${e.message}) -> wechsle auf nächste Stufe...")
+                } else {
+                    AppLogger.error("FragKI", "Unerwarteter Fehler bei letzter Stufe ${stage.stageLabel}", e)
+                }
             }
-        } catch (e: AiChatException) {
-            throw e
-        } catch (io: IOException) {
-            AppLogger.error("FragKI", "Netzwerkfehler bei Chat-Anfrage", io)
-            throw AiChatException(
-                "Keine Verbindung. Bitte Internet prüfen und nochmal versuchen.",
-                "IOException: ${io.message}"
-            )
-        } catch (e: Exception) {
-            AppLogger.error("FragKI", "Unerwarteter Fehler bei Chat-Anfrage", e)
-            throw AiChatException(
-                "Das hat leider nicht geklappt. Bitte nochmal versuchen.",
-                "${e.javaClass.simpleName}: ${e.message}"
-            )
         }
 
-        val cleaned = cleanMarkdownForOma(rawAnswer)
-        if (cleaned.isBlank()) {
-            throw AiChatException(
-                "Es kam leider keine Antwort zurück. Bitte nochmal versuchen.",
-                "Leere KI-Antwort erhalten."
-            )
-        }
-        return cleaned
+        throw lastException ?: AiChatException(
+            "Antwort konnte gerade nicht geladen werden. Bitte nochmal versuchen.",
+            "Alle ${stages.size} Chat-Stufen fehlgeschlagen."
+        )
     }
 
     private fun callGeminiChat(
         turns: List<AiChatTurn>,
         systemPrompt: String,
-        settings: AppSettings
+        stage: AiEndpointStage,
+        useSearch: Boolean
     ): String {
-        val model = settings.askAiModel.ifBlank { settings.aiModel }.ifBlank { AppSettings.DEFAULT_GEMINI_MODEL }
-        val useSearch = settings.askAiUseGoogleSearch
+        val model = stage.model.ifBlank { AppSettings.DEFAULT_GEMINI_MODEL }
 
         val firstResult = executeGeminiRequest(
+            stageLabel = stage.stageLabel,
             model = model,
             turns = turns,
             systemPrompt = systemPrompt,
             includeGoogleSearch = useSearch,
-            apiKey = settings.aiApiKey
+            apiKey = stage.apiKey
         )
 
-        // Falls ein Modell Google Search Grounding nicht unterstützt (HTTP 400), automatisch ohne Search wiederholen
         if (firstResult.httpCode == 400 && useSearch) {
             AppLogger.warn(
                 "FragKI",
-                "Gemini ($model) lehnte google_search ab (HTTP 400) – wiederhole ohne Websuche."
+                "${stage.stageLabel} Gemini ($model) lehnte google_search ab (HTTP 400) – wiederhole ohne Websuche."
             )
             val fallbackResult = executeGeminiRequest(
+                stageLabel = stage.stageLabel,
                 model = model,
                 turns = turns,
                 systemPrompt = systemPrompt,
                 includeGoogleSearch = false,
-                apiKey = settings.aiApiKey
+                apiKey = stage.apiKey
             )
             return parseGeminiResponse(fallbackResult.httpCode, fallbackResult.body)
         }
@@ -131,6 +159,7 @@ class AiChatClient {
     private data class RawHttpResult(val httpCode: Int, val body: String)
 
     private fun executeGeminiRequest(
+        stageLabel: String,
         model: String,
         turns: List<AiChatTurn>,
         systemPrompt: String,
@@ -185,7 +214,7 @@ class AiChatClient {
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
-        AppLogger.info("FragKI", "Sende Chat-Anfrage an Gemini ($model, Turns=${turns.size}, Suche=$includeGoogleSearch)...")
+        AppLogger.info("FragKI", "$stageLabel: Sende Chat-Anfrage an Gemini ($model, Turns=${turns.size}, Suche=$includeGoogleSearch)...")
         httpClient.newCall(request).execute().use { resp ->
             return RawHttpResult(resp.code, resp.body?.string().orEmpty())
         }
@@ -193,10 +222,9 @@ class AiChatClient {
 
     private fun parseGeminiResponse(httpCode: Int, body: String): String {
         if (httpCode !in 200..299) {
-            AppLogger.error("FragKI", "Gemini HTTP $httpCode: ${body.take(300)}")
             val omaMsg = when (httpCode) {
                 401, 403 -> "Der Dienst ist nicht richtig freigeschaltet."
-                429 -> "Gerade zu viele Anfragen. Bitte kurz warten und nochmal versuchen."
+                429, 503 -> "Gerade zu viel los. Bitte kurz warten und nochmal versuchen."
                 else -> "Antwort konnte gerade nicht geladen werden. Bitte nochmal versuchen."
             }
             throw AiChatException(omaMsg, "Gemini HTTP $httpCode: ${body.take(300)}")
@@ -205,7 +233,6 @@ class AiChatClient {
         val root = JSONObject(body)
         val candidates = root.optJSONArray("candidates")
         if (candidates == null || candidates.length() == 0) {
-            AppLogger.warn("FragKI", "Gemini lieferte keine candidates: ${body.take(250)}")
             throw AiChatException(
                 "Darauf konnte leider keine Antwort erstellt werden.",
                 "Gemini lieferte leere candidates."
@@ -233,10 +260,10 @@ class AiChatClient {
     private fun callOpenAiChat(
         turns: List<AiChatTurn>,
         systemPrompt: String,
-        settings: AppSettings
+        stage: AiEndpointStage
     ): String {
-        val baseUrl = settings.aiBaseUrl.trimEnd('/')
-        val model = settings.askAiModel.ifBlank { settings.aiModel }.ifBlank { "gpt-4o-mini" }
+        val baseUrl = stage.baseUrl.trimEnd('/')
+        val model = stage.model.ifBlank { AiStageResolver.defaultModelFor(stage.provider, baseUrl) }
 
         val messages = JSONArray()
         messages.put(
@@ -267,20 +294,23 @@ class AiChatClient {
             .put("temperature", 0.4)
             .put("messages", messages)
 
-        val request = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url("$baseUrl/chat/completions")
-            .header("Authorization", "Bearer ${settings.aiApiKey}")
+            .header("Authorization", "Bearer ${stage.apiKey}")
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
 
-        AppLogger.info("FragKI", "Sende Chat-Anfrage an OpenAI-kompatible API ($model, Turns=${turns.size})...")
-        httpClient.newCall(request).execute().use { resp ->
+        if (AiStageResolver.isOpenRouter(baseUrl)) {
+            reqBuilder.header("HTTP-Referer", "https://github.com/oma-helfer")
+            reqBuilder.header("X-Title", "Oma-Helfer")
+        }
+
+        AppLogger.info("FragKI", "${stage.stageLabel}: Sende Chat-Anfrage an OpenAI-kompatible API ($model, Turns=${turns.size})...")
+        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (resp.code !in 200..299) {
-                AppLogger.error("FragKI", "OpenAI-API HTTP ${resp.code}: ${body.take(300)}")
                 val omaMsg = when (resp.code) {
                     401, 403 -> "Der Dienst ist nicht richtig freigeschaltet."
-                    429 -> "Gerade zu viele Anfragen. Bitte kurz warten und nochmal versuchen."
+                    429, 503 -> "Gerade zu viel los. Bitte kurz warten und nochmal versuchen."
                     else -> "Antwort konnte gerade nicht geladen werden. Bitte nochmal versuchen."
                 }
                 throw AiChatException(omaMsg, "OpenAI-API HTTP ${resp.code}: ${body.take(300)}")
