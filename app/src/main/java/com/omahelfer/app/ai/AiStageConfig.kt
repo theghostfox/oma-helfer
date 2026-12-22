@@ -97,6 +97,9 @@ object AiStageResolver {
         return stages
     }
 
+    /** Ab Gemini 3 empfiehlt Google, die Temperatur nicht mehr selbst zu setzen. */
+    fun supportsCustomTemperature(geminiModel: String): Boolean = geminiModel.startsWith("gemini-2")
+
     fun isOpenRouter(baseUrl: String): Boolean {
         return baseUrl.contains("openrouter.ai", ignoreCase = true)
     }

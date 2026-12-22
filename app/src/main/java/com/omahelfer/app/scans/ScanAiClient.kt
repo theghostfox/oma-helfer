@@ -15,7 +15,12 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-class PermanentAiException(message: String, val omaMessage: String) : Exception(message)
+class PermanentAiException(
+    message: String,
+    val omaMessage: String,
+    /** Foto nicht lesbar: Oma wird um ein neues Foto gebeten, Angehörige müssen nichts tun. */
+    val isUnreadablePhoto: Boolean = false
+) : Exception(message)
 class TransientAiException(message: String) : IOException(message)
 private class ContentUnreadableException(message: String, val omaMessage: String) : Exception(message)
 
@@ -116,7 +121,7 @@ class ScanAiClient {
                 AppLogger.info("KI", "Scan erfolgreich ausgewertet über ${stage.stageLabel} (${stage.model}).")
                 return parsed
             } catch (unreadable: ContentUnreadableException) {
-                throw PermanentAiException(unreadable.message ?: "Nicht lesbar", unreadable.omaMessage)
+                throw PermanentAiException(unreadable.message ?: "Nicht lesbar", unreadable.omaMessage, isUnreadablePhoto = true)
             } catch (permanent: PermanentAiException) {
                 lastPermanentException = permanent
                 val msg = "${stage.stageLabel} (${stage.model}): ${permanent.message}"
@@ -345,14 +350,12 @@ class ScanAiClient {
                 )
             )
 
+        val generationConfig = JSONObject().put("responseMimeType", "application/json")
+        if (AiStageResolver.supportsCustomTemperature(model)) generationConfig.put("temperature", 0.15)
+
         val payload = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-            .put(
-                "generationConfig",
-                JSONObject()
-                    .put("temperature", 0.15)
-                    .put("responseMimeType", "application/json")
-            )
+            .put("generationConfig", generationConfig)
 
         val request = Request.Builder()
             .url(url)

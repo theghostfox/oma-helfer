@@ -1,10 +1,13 @@
 package com.omahelfer.app.ui.tools
 
-import android.Manifest
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
@@ -21,9 +24,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -35,9 +41,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.QuestionAnswer
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,6 +76,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -76,12 +86,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.omahelfer.app.ai.AiChatClient
 import com.omahelfer.app.ai.AiChatException
 import com.omahelfer.app.ai.AiChatTurn
+import com.omahelfer.app.core.AdminAlert
 import com.omahelfer.app.core.AppLogger
 import com.omahelfer.app.core.AppSettings
+import com.omahelfer.app.core.SpeechOutput
 import com.omahelfer.app.scans.ImagePreprocessor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -125,11 +139,25 @@ fun AskAiScreen(
 
     val accentColor = Color(0xFF0E6BA8)
 
+    var requestedSpeechIndex by remember { mutableStateOf<Int?>(null) }
+    var speakingIndex by remember { mutableStateOf<Int?>(null) }
+    var speechUnavailable by remember { mutableStateOf(false) }
+    val speech = remember {
+        SpeechOutput(
+            context = context,
+            onSpeakingChanged = { isSpeaking -> speakingIndex = if (isSpeaking) requestedSpeechIndex else null },
+            onUnavailable = { speechUnavailable = true }
+        )
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             activeRequestJob?.cancel()
+            speech.shutdown()
         }
     }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { speech.stop() }
+    LaunchedEffect(stage) { if (stage != AskAiStage.CHAT) speech.stop() }
 
     fun submitQuestion() {
         val rawInput = questionText.trim()
@@ -179,6 +207,15 @@ fun AskAiScreen(
                         "Das hat leider nicht geklappt. Bitte nochmal versuchen."
                     }
                     errorMessage = omaMsg
+                    if ((err as? AiChatException)?.isConnectionProblem != true) {
+                        AdminAlert.send(
+                            context = context,
+                            settings = settings,
+                            subject = "Frag die KI hat nicht geantwortet",
+                            details = err.message ?: err.javaClass.simpleName,
+                            throttleKey = "ask_ai"
+                        )
+                    }
                     stage = AskAiStage.INPUT
                 }
             )
@@ -311,6 +348,17 @@ fun AskAiScreen(
                 title = title,
                 messages = messages,
                 accentColor = accentColor,
+                speakingIndex = speakingIndex,
+                speechUnavailable = speechUnavailable,
+                onToggleSpeech = { index ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (speakingIndex == index) {
+                        speech.stop()
+                    } else {
+                        requestedSpeechIndex = index
+                        speech.speak(messages[index].text)
+                    }
+                },
                 onAskFollowUp = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     errorMessage = ""
@@ -449,50 +497,25 @@ private fun AskAiCameraView(
     onPhotoCaptured: (File) -> Unit,
     onBack: () -> Unit
 ) {
+    CameraPermissionGate(onBack = onBack) {
+        AskAiCameraContent(accentColor, onPhotoCaptured, onBack)
+    }
+}
+
+@Composable
+private fun AskAiCameraContent(
+    accentColor: Color,
+    onPhotoCaptured: (File) -> Unit,
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
-
-    val hasCameraPermission = remember {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-    }
 
     var errorMessage by remember { mutableStateOf("") }
     var isCapturing by remember { mutableStateOf(false) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var boundCamera by remember { mutableStateOf<androidx.camera.core.Camera?>(null) }
-
-    if (!hasCameraPermission) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xFF121212))
-                .safeDrawingPadding()
-                .padding(24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = "Kamera ist nicht freigegeben.",
-                color = Color.White,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-            Spacer(modifier = Modifier.height(24.dp))
-            Button(
-                onClick = onBack,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(68.dp)
-            ) {
-                Text("Zurück", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        return
-    }
 
     val previewView = remember {
         PreviewView(context).apply {
@@ -802,6 +825,17 @@ private fun AskAiInputView(
 
         Spacer(modifier = Modifier.height(14.dp))
 
+        // Bei offener Tastatur wird der Platz für das Textfeld gebraucht
+        val isKeyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        if (!isKeyboardOpen) {
+            DictationButton(
+                accentColor = accentColor,
+                onDictated = { spoken ->
+                    onQuestionChange(listOf(questionText.trim(), spoken).filter { it.isNotBlank() }.joinToString(" "))
+                }
+            )
+        }
+
         Button(
             onClick = onSubmit,
             enabled = hasPhoto || questionText.isNotBlank(),
@@ -826,6 +860,57 @@ private fun AskAiInputView(
                 fontWeight = FontWeight.Bold
             )
         }
+    }
+}
+
+/** Öffnet die Spracheingabe des Handys. Ohne installierte Spracheingabe erscheint kein Knopf. */
+@Composable
+private fun DictationButton(
+    accentColor: Color,
+    onDictated: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val intent = remember {
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "de-DE")
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, "Stell jetzt deine Frage")
+    }
+    var isAvailable by remember { mutableStateOf(intent.resolveActivity(context.packageManager) != null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val spoken = result.data
+            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            ?.firstOrNull()
+            ?.trim()
+            .orEmpty()
+        if (spoken.isNotBlank()) onDictated(spoken)
+    }
+    if (!isAvailable) return
+
+    OutlinedButton(
+        onClick = {
+            try {
+                launcher.launch(intent)
+            } catch (e: ActivityNotFoundException) {
+                AppLogger.warn("FragKI", "Spracheingabe nicht verfügbar: ${e.message}")
+                isAvailable = false
+            }
+        },
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(2.dp, accentColor),
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White, contentColor = accentColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 12.dp)
+            .heightIn(min = 74.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Mic,
+            contentDescription = null,
+            modifier = Modifier.size(32.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(text = "Sprechen", fontSize = 26.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -878,6 +963,9 @@ private fun AskAiChatView(
     title: String,
     messages: List<ChatUiMessage>,
     accentColor: Color,
+    speakingIndex: Int?,
+    speechUnavailable: Boolean,
+    onToggleSpeech: (Int) -> Unit,
     onAskFollowUp: () -> Unit,
     onFinish: () -> Unit
 ) {
@@ -909,7 +997,7 @@ private fun AskAiChatView(
                 .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            messages.forEach { msg ->
+            messages.forEachIndexed { index, msg ->
                 if (msg.isUser) {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)),
@@ -964,6 +1052,38 @@ private fun AskAiChatView(
                                 lineHeight = 30.sp,
                                 color = Color(0xFF1C1C1E)
                             )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            if (speechUnavailable) {
+                                Text(
+                                    text = "Vorlesen geht auf diesem Handy gerade nicht.",
+                                    fontSize = 18.sp,
+                                    color = Color(0xFF475569)
+                                )
+                            } else {
+                                val isSpeaking = speakingIndex == index
+                                OutlinedButton(
+                                    onClick = { onToggleSpeech(index) },
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(2.dp, accentColor),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 58.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSpeaking) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                                        contentDescription = null,
+                                        tint = accentColor,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = if (isSpeaking) "Stopp" else "Vorlesen",
+                                        fontSize = 21.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = accentColor
+                                    )
+                                }
+                            }
                         }
                     }
                 }

@@ -1,7 +1,5 @@
 package com.omahelfer.app.ui.tools
 
-import android.Manifest
-import android.content.pm.PackageManager
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -60,49 +58,25 @@ fun ScanCameraScreen(
     onPhotoQueued: () -> Unit,
     onBack: () -> Unit
 ) {
+    CameraPermissionGate(onBack = onBack) {
+        ScanCameraContent(mode, accentColor, onPhotoQueued, onBack)
+    }
+}
+
+@Composable
+private fun ScanCameraContent(
+    mode: ScanMode,
+    accentColor: Color,
+    onPhotoQueued: () -> Unit,
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
 
-    val hasCameraPermission = remember {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-    }
-
     var errorMessage by remember { mutableStateOf("") }
     var isCapturing by remember { mutableStateOf(false) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
-
-    if (!hasCameraPermission) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xFF121212))
-                .safeDrawingPadding()
-                .padding(24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = "Kamera ist nicht freigegeben.",
-                color = Color.White,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-            Spacer(modifier = Modifier.height(24.dp))
-            Button(
-                onClick = onBack,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(68.dp)
-            ) {
-                Text("Zurück", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        return
-    }
 
     val previewView = remember {
         PreviewView(context).apply {

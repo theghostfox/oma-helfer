@@ -33,7 +33,11 @@ class ScanHistoryStore(context: Context) {
                             pdfPath = o.optString("pdfPath", ""),
                             photoPath = o.optString("photoPath", ""),
                             deliveryInfo = o.optString("deliveryInfo", ""),
-                            errorDetails = o.optString("errorDetails", "")
+                            errorDetails = o.optString("errorDetails", ""),
+                            deliveredChannels = o.optString("deliveredChannels", "")
+                                .split(",")
+                                .mapNotNull(DeliveryChannel::fromId)
+                                .toSet()
                         )
                     )
                 }
@@ -43,6 +47,8 @@ class ScanHistoryStore(context: Context) {
             }
         }
     }
+
+    fun getById(id: String): ScanRecord? = getAll().firstOrNull { it.id == id }
 
     fun upsert(record: ScanRecord) {
         synchronized(lock) {
@@ -73,6 +79,7 @@ class ScanHistoryStore(context: Context) {
                     .put("photoPath", r.photoPath)
                     .put("deliveryInfo", r.deliveryInfo)
                     .put("errorDetails", r.errorDetails)
+                    .put("deliveredChannels", r.deliveredChannels.joinToString(",") { it.id })
             )
         }
         storeFile.writeText(arr.toString(2))

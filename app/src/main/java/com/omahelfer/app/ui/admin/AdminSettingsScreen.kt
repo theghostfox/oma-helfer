@@ -47,6 +47,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import com.omahelfer.app.core.NavigationTravelMode
@@ -85,6 +86,7 @@ import com.omahelfer.app.scans.ScanDeliveryService
 import com.omahelfer.app.scans.ScanHistoryStore
 import com.omahelfer.app.scans.ScanJobStatus
 import com.omahelfer.app.scans.ScanMode
+import com.omahelfer.app.scans.ScanProcessingWorker
 import com.omahelfer.app.scans.ScanRecord
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -103,6 +105,9 @@ fun AdminSettingsScreen(
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     val tabs = listOf("Konfig", "Scans", "Logs")
+    // Nach einem Import muss die Konfig-Seite alle Felder neu einlesen
+    var importCounter by remember { mutableIntStateOf(0) }
+    var importMessage by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -144,11 +149,18 @@ fun AdminSettingsScreen(
         }
 
         when (selectedTab) {
-            0 -> AdminConfigTab(
-                settings = settings,
-                permissionRefreshKey = permissionRefreshKey,
-                onRequestPermissions = onRequestPermissions
-            )
+            0 -> key(importCounter) {
+                AdminConfigTab(
+                    settings = settings,
+                    permissionRefreshKey = permissionRefreshKey,
+                    initialStatus = importMessage,
+                    onRequestPermissions = onRequestPermissions,
+                    onImported = { message ->
+                        importMessage = message
+                        importCounter++
+                    }
+                )
+            }
             1 -> AdminScansTab(settings = settings)
             2 -> AdminLogsTab()
         }
@@ -159,7 +171,9 @@ fun AdminSettingsScreen(
 private fun AdminConfigTab(
     settings: AppSettings,
     permissionRefreshKey: Int,
-    onRequestPermissions: () -> Unit
+    initialStatus: String,
+    onRequestPermissions: () -> Unit,
+    onImported: (message: String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -253,7 +267,9 @@ private fun AdminConfigTab(
         ContactRepository(context).discoverContactAccounts()
     }
 
-    var statusBanner by remember { mutableStateOf("") }
+    var adminAlertEnabled by remember { mutableStateOf(settings.adminAlertEnabled) }
+
+    var statusBanner by remember { mutableStateOf(initialStatus) }
     var isTesting by remember { mutableStateOf(false) }
 
     val hasCam = remember(permissionRefreshKey) {
@@ -330,6 +346,7 @@ private fun AdminConfigTab(
         settings.contactAccountName = selectedAccountName
         settings.contactAccountType = selectedAccountType
         settings.adminPin = adminPin
+        settings.adminAlertEnabled = adminAlertEnabled
 
         AppLogger.info("Admin", "Einstellungen gespeichert.")
         statusBanner = "Einstellungen gespeichert."
@@ -528,7 +545,7 @@ private fun AdminConfigTab(
             OutlinedTextField(
                 value = aiStage2Model,
                 onValueChange = { aiStage2Model = it },
-                label = { Text("Stufe 2 Modell-ID (leer = aus, z.B. Flash-Lite)") },
+                label = { Text("Stufe 2 Modell-ID (leer = aus, z.B. ein Flash-Modell)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1514,6 +1531,24 @@ private fun AdminConfigTab(
             )
         }
 
+        // 14. Meldung an Angehörige
+        AdminAlertSection(
+            settings = settings,
+            enabled = adminAlertEnabled,
+            onEnabledChange = { adminAlertEnabled = it },
+            canUseTelegram = telegramEnabled && telegramToken.isNotBlank() && telegramChatId.isNotBlank(),
+            canUseEmail = smtpEnabled && smtpHost.isNotBlank() && smtpUser.isNotBlank() &&
+                smtpPass.isNotBlank() && smtpRecipient.isNotBlank(),
+            onSaveAll = { saveAll() }
+        )
+
+        // 15. Einstellungen exportieren & importieren
+        SettingsBackupSection(
+            settings = settings,
+            onSaveAll = { saveAll() },
+            onImported = onImported
+        )
+
             Spacer(modifier = Modifier.height(12.dp))
         }
 
@@ -1606,6 +1641,15 @@ private fun AdminScansTab(settings: AppSettings) {
                             feedback = "PDF-Datei nicht mehr gefunden."
                         }
                     },
+                    canRetry = ScanProcessingWorker.canRetry(rec),
+                    onRetry = {
+                        feedback = if (ScanProcessingWorker.retry(context, rec.id)) {
+                            "'${rec.title}' wird nochmal versucht. Gleich auf „Aktualisieren“ tippen."
+                        } else {
+                            "Das geht gerade nicht. Bitte zuerst auf „Aktualisieren“ tippen."
+                        }
+                        records = store.getAll()
+                    },
                     onResend = {
                         val file = File(rec.pdfPath)
                         if (!file.exists()) {
@@ -1618,7 +1662,7 @@ private fun AdminScansTab(settings: AppSettings) {
                                 runCatching {
                                     ScanDeliveryService().deliverDocument(
                                         context = context,
-                                        doc = null,
+                                        doc = ScanProcessingWorker.loadParsedDocument(file, rec.mode),
                                         mode = rec.mode,
                                         title = rec.title,
                                         pdfFile = file,
@@ -1628,10 +1672,24 @@ private fun AdminScansTab(settings: AppSettings) {
                                 }
                             }
                             res.fold(
-                                onSuccess = { info ->
-                                    store.updateById(rec.id) { it.copy(deliveryInfo = info, errorDetails = "") }
-                                    records = store.getAll()
-                                    feedback = "Erneut gesendet: $info"
+                                onSuccess = { result ->
+                                    val errors = result.errors.joinToString(" | ")
+                                    if (result.delivered.isNotEmpty() || errors.isEmpty()) {
+                                        store.updateById(rec.id) {
+                                            it.copy(
+                                                status = if (errors.isEmpty()) ScanJobStatus.DONE else ScanJobStatus.PARTIAL,
+                                                deliveryInfo = result.summary,
+                                                errorDetails = errors,
+                                                deliveredChannels = result.delivered
+                                            )
+                                        }
+                                        records = store.getAll()
+                                    }
+                                    feedback = if (errors.isEmpty()) {
+                                        "Erneut gesendet: ${result.summary}"
+                                    } else {
+                                        "Nicht alles hat geklappt: $errors"
+                                    }
                                 },
                                 onFailure = { err ->
                                     feedback = "Fehler beim Senden: ${err.message}"
@@ -1675,6 +1733,8 @@ private fun ScanHistoryCard(
     record: ScanRecord,
     dateText: String,
     canDirectPrint: Boolean,
+    canRetry: Boolean,
+    onRetry: () -> Unit,
     onOpenPdf: () -> Unit,
     onResend: () -> Unit,
     onPrint: () -> Unit
@@ -1707,7 +1767,7 @@ private fun ScanHistoryCard(
                 ) {
                     Text(record.mode.badgeLabel, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
-                Text(record.status.name, color = statusColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text(record.status.label, color = statusColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(record.title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
@@ -1718,6 +1778,10 @@ private fun ScanHistoryCard(
             if (record.errorDetails.isNotBlank()) {
                 Text(record.errorDetails, fontSize = 12.sp, color = Color(0xFFB91C1C))
             }
+            if (canRetry) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) { Text("Nochmal versuchen") }
+            }
             if (record.pdfPath.isNotBlank()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
@@ -1725,7 +1789,10 @@ private fun ScanHistoryCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(onClick = onOpenPdf) { Text("PDF öffnen") }
-                    OutlinedButton(onClick = onResend) { Text("Erneut senden") }
+                    // Solange automatische Versuche laufen, würde ein Versand von Hand alles doppelt schicken
+                    if (record.status != ScanJobStatus.PENDING && record.status != ScanJobStatus.PROCESSING) {
+                        OutlinedButton(onClick = onResend) { Text("Alles erneut senden") }
+                    }
                     if (canDirectPrint) {
                         OutlinedButton(onClick = onPrint) { Text("Drucken") }
                     }
@@ -1830,7 +1897,7 @@ private fun AdminLogsTab() {
 }
 
 @Composable
-private fun AdminSectionCard(
+internal fun AdminSectionCard(
     title: String,
     content: @Composable () -> Unit
 ) {

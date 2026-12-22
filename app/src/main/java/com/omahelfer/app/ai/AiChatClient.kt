@@ -19,7 +19,11 @@ data class AiChatTurn(
     val jpegBytes: ByteArray? = null
 )
 
-class AiChatException(val omaMessage: String, technicalMessage: String) : Exception(technicalMessage)
+class AiChatException(
+    val omaMessage: String,
+    technicalMessage: String,
+    val isConnectionProblem: Boolean = false
+) : Exception(technicalMessage)
 
 /**
  * Mehrstufiger Chat-Client für "Frag die KI" (mit optionalem Foto, optionaler Google-Suche
@@ -92,7 +96,8 @@ class AiChatClient {
             } catch (io: IOException) {
                 val wrapped = AiChatException(
                     "Keine Verbindung. Bitte Internet prüfen und nochmal versuchen.",
-                    "${stage.stageLabel} IOException: ${io.message}"
+                    "${stage.stageLabel} IOException: ${io.message}",
+                    isConnectionProblem = true
                 )
                 lastException = wrapped
                 if (index < stages.lastIndex) {
@@ -137,10 +142,11 @@ class AiChatClient {
             apiKey = stage.apiKey
         )
 
-        if (firstResult.httpCode == 400 && useSearch) {
+        // 400: Modell kann keine Websuche, 429: das (oft kleinere) Kontingent der Websuche ist aufgebraucht
+        if (useSearch && (firstResult.httpCode == 400 || firstResult.httpCode == 429)) {
             AppLogger.warn(
                 "FragKI",
-                "${stage.stageLabel} Gemini ($model) lehnte google_search ab (HTTP 400) – wiederhole ohne Websuche."
+                "${stage.stageLabel} Gemini ($model) lehnte google_search ab (HTTP ${firstResult.httpCode}) – wiederhole ohne Websuche."
             )
             val fallbackResult = executeGeminiRequest(
                 stageLabel = stage.stageLabel,
@@ -199,7 +205,10 @@ class AiChatClient {
                 )
             )
             .put("contents", contents)
-            .put("generationConfig", JSONObject().put("temperature", 0.4))
+
+        if (AiStageResolver.supportsCustomTemperature(model)) {
+            payload.put("generationConfig", JSONObject().put("temperature", 0.4))
+        }
 
         if (includeGoogleSearch) {
             payload.put(

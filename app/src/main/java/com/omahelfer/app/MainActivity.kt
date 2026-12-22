@@ -4,11 +4,16 @@ import android.Manifest
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +49,20 @@ private sealed class AppScreen {
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        /** Kurze Gnadenfrist zum Kopieren von API-Keys/Passwörtern */
+        private const val ADMIN_GRACE_MILLIS = 2 * 60_000L
+
+        /** So lange bleiben angefangene Eingaben und Antworten erhalten, wenn der Bildschirm ausgeht. */
+        private const val TOOL_GRACE_MILLIS = 5 * 60_000L
+
+        /** So lange bleibt der Bildschirm in einer Funktion ohne Berührung an. */
+        private const val KEEP_SCREEN_ON_MILLIS = 5 * 60_000L
+
+        /** Nur hier kann etwas verloren gehen, alle anderen Funktionen beginnen sofort neu. */
+        private val TOOLS_WITH_INPUT = setOf(ToolIds.ADD_CONTACT, ToolIds.ASK_AI)
+    }
+
     private lateinit var settings: AppSettings
 
     private var currentScreen by mutableStateOf<AppScreen>(AppScreen.Home)
@@ -52,7 +71,12 @@ class MainActivity : ComponentActivity() {
     private var uiRefreshCounter by mutableIntStateOf(0)
 
     private var isAwaitingPermissionDialog = false
-    private var adminBackgroundTimestamp = 0L
+    private var leftAtElapsedMillis: Long? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val allowScreenOff = Runnable {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == AppSettings.KEY_PENDING_OMA_ERROR) {
@@ -94,6 +118,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun graceMillisFor(screen: AppScreen): Long = when {
+        screen == AppScreen.AdminSettings -> ADMIN_GRACE_MILLIS
+        screen is AppScreen.Tool && screen.toolId in TOOLS_WITH_INPUT -> TOOL_GRACE_MILLIS
+        else -> 0L
+    }
+
+    private fun updateKeepScreenOn() {
+        mainHandler.removeCallbacks(allowScreenOff)
+        if (currentScreen is AppScreen.Tool) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            mainHandler.postDelayed(allowScreenOff, KEEP_SCREEN_ON_MILLIS)
+        } else {
+            allowScreenOff.run()
+        }
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        updateKeepScreenOn()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -103,6 +148,8 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             OmaHelferTheme {
+                LaunchedEffect(currentScreen) { updateKeepScreenOn() }
+
                 val refreshKey = uiRefreshCounter
                 val enabledTools = remember(refreshKey) { ToolRegistry.enabledTools(settings) }
 
@@ -269,22 +316,23 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         pendingOmaError = settings.pendingOmaError
-        if (currentScreen == AppScreen.AdminSettings && adminBackgroundTimestamp > 0L) {
-            val awayMillis = System.currentTimeMillis() - adminBackgroundTimestamp
-            if (awayMillis > 120_000L) {
+        updateKeepScreenOn()
+        leftAtElapsedMillis?.let { leftAt ->
+            // elapsedRealtime zählt auch im Ruhezustand weiter und hängt nicht an der Uhrzeit
+            if (SystemClock.elapsedRealtime() - leftAt > graceMillisFor(currentScreen)) {
                 currentScreen = AppScreen.Home
             }
-            adminBackgroundTimestamp = 0L
         }
+        leftAtElapsedMillis = null
     }
 
     override fun onStop() {
         super.onStop()
+        mainHandler.removeCallbacks(allowScreenOff)
         if (!isChangingConfigurations && !isAwaitingPermissionDialog) {
             showPinDialog = false
-            if (currentScreen == AppScreen.AdminSettings) {
-                // Kurze Gnadenfrist (2 Min.) zum Kopieren von API-Keys/Passwörtern
-                adminBackgroundTimestamp = System.currentTimeMillis()
+            if (graceMillisFor(currentScreen) > 0L) {
+                leftAtElapsedMillis = SystemClock.elapsedRealtime()
             } else {
                 // Oma landet beim nächsten Öffnen garantiert wieder auf dem Startbildschirm
                 currentScreen = AppScreen.Home
@@ -299,7 +347,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (currentScreen != AppScreen.AdminSettings) {
+        // Innerhalb der Gnadenfrist entscheidet onStart, ob es zurück zum Startbildschirm geht
+        if (graceMillisFor(currentScreen) == 0L) {
             currentScreen = AppScreen.Home
         }
         pendingOmaError = settings.pendingOmaError

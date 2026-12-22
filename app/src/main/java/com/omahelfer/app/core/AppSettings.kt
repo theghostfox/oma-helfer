@@ -56,7 +56,12 @@ class AppSettings(context: Context) {
 
     companion object {
         const val KEY_PENDING_OMA_ERROR = "pending_oma_error"
-        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+        private const val OLD_DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        private const val KEY_MODEL_MIGRATED = "migrated_gemini_3_5"
+        private const val LAST_ALERT_PREFIX = "last_alert_"
+        private const val KEY_ACCOUNT_NAME = "contact_account_name"
+        private const val KEY_ACCOUNT_TYPE = "contact_account_type"
         val MAGNIFIER_ZOOM_PRESETS = listOf(2f, 3f, 5f)
     }
 
@@ -69,6 +74,63 @@ class AppSettings(context: Context) {
 
     fun unregisterListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
+    /** Stellt einmalig alle Modellfelder um, in denen noch das alte Standardmodell gespeichert ist. */
+    fun migrateIfNeeded() {
+        if (prefs.getBoolean(KEY_MODEL_MIGRATED, false)) return
+        val editor = prefs.edit().putBoolean(KEY_MODEL_MIGRATED, true)
+        listOf("ai_model", "ai_stage2_model", "ai_fallback_model", "ask_ai_model").forEach { key ->
+            if (prefs.getString(key, null) == OLD_DEFAULT_GEMINI_MODEL) {
+                editor.putString(key, DEFAULT_GEMINI_MODEL)
+                AppLogger.info("Einstellungen", "$key: $OLD_DEFAULT_GEMINI_MODEL -> $DEFAULT_GEMINI_MODEL")
+            }
+        }
+        editor.apply()
+    }
+
+    // --- Einstellungen sichern & übertragen ---
+    fun exportValues(): Map<String, Any?> = prefs.all.filterKeys { !isDeviceState(it) }
+
+    /**
+     * Ersetzt alle Einstellungen. Ein Kontakte-Zielkonto wird nur übernommen, wenn [isKnownAccount] es auf
+     * diesem Handy findet, sonst ließen sich keine Kontakte mehr speichern.
+     * @return false, wenn das Zielkonto aus der Datei hier fehlt.
+     */
+    fun importValues(values: Map<String, Any>, isKnownAccount: (name: String, type: String) -> Boolean): Boolean {
+        val accountName = values[KEY_ACCOUNT_NAME] as? String ?: ""
+        val accountType = values[KEY_ACCOUNT_TYPE] as? String ?: ""
+        val accountOk = accountName.isBlank() || isKnownAccount(accountName, accountType)
+
+        val editor = prefs.edit()
+        prefs.all.keys.filterNot(::isDeviceState).forEach(editor::remove)
+        values.forEach { (key, value) ->
+            if (isDeviceState(key)) return@forEach
+            if (!accountOk && (key == KEY_ACCOUNT_NAME || key == KEY_ACCOUNT_TYPE)) return@forEach
+            when (value) {
+                is String -> editor.putString(key, value)
+                is Boolean -> editor.putBoolean(key, value)
+                is Int -> editor.putInt(key, value)
+                is Long -> editor.putLong(key, value)
+                is Float -> editor.putFloat(key, value)
+            }
+        }
+        editor.apply()
+        return accountOk
+    }
+
+    private fun isDeviceState(key: String): Boolean =
+        key == KEY_PENDING_OMA_ERROR || key.startsWith(LAST_ALERT_PREFIX)
+
+    // --- Meldung an Angehörige, wenn etwas nicht klappt ---
+    var adminAlertEnabled: Boolean
+        get() = prefs.getBoolean("admin_alert_enabled", true)
+        set(value) = prefs.edit().putBoolean("admin_alert_enabled", value).apply()
+
+    fun getLastAlertMillis(key: String): Long = prefs.getLong(LAST_ALERT_PREFIX + key, 0L)
+
+    fun setLastAlertMillis(key: String, millis: Long) {
+        prefs.edit().putLong(LAST_ALERT_PREFIX + key, millis).apply()
     }
 
     // --- Admin-Schutz ---
@@ -277,12 +339,12 @@ class AppSettings(context: Context) {
 
     // --- Kontakte Zielkonto ---
     var contactAccountName: String
-        get() = prefs.getString("contact_account_name", "") ?: ""
-        set(value) = prefs.edit().putString("contact_account_name", value.trim()).apply()
+        get() = prefs.getString(KEY_ACCOUNT_NAME, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_ACCOUNT_NAME, value.trim()).apply()
 
     var contactAccountType: String
-        get() = prefs.getString("contact_account_type", "") ?: ""
-        set(value) = prefs.edit().putString("contact_account_type", value.trim()).apply()
+        get() = prefs.getString(KEY_ACCOUNT_TYPE, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_ACCOUNT_TYPE, value.trim()).apply()
 
     // --- Startbildschirm-Kacheln: Ein/Aus, Reihenfolge & eigene Bezeichnung ---
     fun isToolEnabled(toolId: String, defaultEnabled: Boolean = true): Boolean {

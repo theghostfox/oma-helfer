@@ -1,7 +1,5 @@
 package com.omahelfer.app.ui.tools
 
-import android.Manifest
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -70,14 +68,19 @@ fun MagnifierScreen(
     settings: AppSettings,
     onBack: () -> Unit
 ) {
+    CameraPermissionGate(onBack = onBack) {
+        MagnifierContent(settings, onBack)
+    }
+}
+
+@Composable
+private fun MagnifierContent(
+    settings: AppSettings,
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
-
-    val hasCameraPermission = remember {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-    }
 
     val showZoomButtons = remember { settings.magnifierShowZoomButtons }
     var selectedZoom by remember { mutableFloatStateOf(settings.magnifierDefaultZoom) }
@@ -90,37 +93,6 @@ fun MagnifierScreen(
 
     val isFrozen = frozenBitmap != null
     val accentColor = Color(0xFF5B3E7A)
-
-    if (!hasCameraPermission) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xFF121212))
-                .safeDrawingPadding()
-                .padding(24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = "Kamera ist nicht freigegeben.",
-                color = Color.White,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-            Spacer(modifier = Modifier.height(24.dp))
-            Button(
-                onClick = onBack,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(68.dp)
-            ) {
-                Text("Zurück", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        return
-    }
 
     val previewView = remember {
         PreviewView(context).apply {

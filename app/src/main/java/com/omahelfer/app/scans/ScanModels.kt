@@ -7,7 +7,8 @@ enum class ScanMode(
     val emailSubjectPrefix: String,
     val telegramPrefix: String,
     val filePrefix: String,
-    val omaGenericError: String
+    val omaGenericError: String,
+    val omaDeliveryError: String
 ) {
     RECIPE(
         id = "recipe",
@@ -16,7 +17,8 @@ enum class ScanMode(
         emailSubjectPrefix = "Neues Rezept von Oma",
         telegramPrefix = "Rezept von Oma",
         filePrefix = "Rezept",
-        omaGenericError = "Das letzte Rezept konnte nicht gespeichert werden. Bitte nochmal versuchen."
+        omaGenericError = "Das letzte Rezept konnte nicht gespeichert werden. Bitte nochmal versuchen.",
+        omaDeliveryError = "Das letzte Rezept ist gespeichert, konnte aber nicht verschickt werden."
     ),
     HANDWRITING(
         id = "handwriting",
@@ -25,7 +27,8 @@ enum class ScanMode(
         emailSubjectPrefix = "Neue Handschrift von Oma",
         telegramPrefix = "Handschrift von Oma",
         filePrefix = "Handschrift",
-        omaGenericError = "Der letzte Text konnte nicht gespeichert werden. Bitte nochmal versuchen."
+        omaGenericError = "Der letzte Text konnte nicht gespeichert werden. Bitte nochmal versuchen.",
+        omaDeliveryError = "Der letzte Text ist gespeichert, konnte aber nicht verschickt werden."
     );
 
     companion object {
@@ -76,11 +79,24 @@ sealed class ParsedScanDocument {
     }
 }
 
-enum class ScanJobStatus {
-    PENDING,
-    PROCESSING,
-    DONE,
-    FAILED
+enum class ScanJobStatus(val label: String) {
+    PENDING("Wartet"),
+    PROCESSING("In Arbeit"),
+    DONE("Fertig"),
+    /** Das PDF ist da, aber mindestens ein Versandweg hat endgültig nicht geklappt. */
+    PARTIAL("Teilweise"),
+    FAILED("Fehlgeschlagen")
+}
+
+enum class DeliveryChannel(val id: String, val label: String) {
+    SMTP("smtp", "E-Mail"),
+    TELEGRAM("telegram", "Telegram"),
+    WEBHOOK("webhook", "Webhook"),
+    PRINTER("printer", "WLAN-Drucker");
+
+    companion object {
+        fun fromId(id: String): DeliveryChannel? = entries.firstOrNull { it.id == id }
+    }
 }
 
 data class ScanRecord(
@@ -92,5 +108,7 @@ data class ScanRecord(
     val pdfPath: String,
     val photoPath: String,
     val deliveryInfo: String,
-    val errorDetails: String
+    val errorDetails: String,
+    /** Bereits erfolgreiche Wege, damit Wiederholungen nichts doppelt senden oder drucken. */
+    val deliveredChannels: Set<DeliveryChannel> = emptySet()
 )

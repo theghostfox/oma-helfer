@@ -29,6 +29,22 @@ import javax.mail.internet.MimeBodyPart
 import javax.mail.internet.MimeMessage
 import javax.mail.internet.MimeMultipart
 
+class DeliveryResult(
+    val delivered: Set<DeliveryChannel>,
+    val errors: List<String>,
+    private val notes: List<String>
+) {
+    val summary: String
+        get() {
+            val base = when {
+                delivered.isNotEmpty() -> "Ausgabe: ${delivered.sorted().joinToString(", ") { it.label }}"
+                errors.isNotEmpty() -> "Noch nicht verschickt"
+                else -> "Nur lokal gespeichert"
+            }
+            return if (notes.isEmpty()) base else "$base (${notes.joinToString(", ")})"
+        }
+}
+
 class ScanDeliveryService {
 
     companion object {
@@ -58,6 +74,10 @@ class ScanDeliveryService {
         .writeTimeout(45, TimeUnit.SECONDS)
         .build()
 
+    /**
+     * Gibt das Dokument auf allen eingeschalteten Wegen aus, die nicht in [alreadyDelivered] stehen.
+     * Ein fehlgeschlagener Weg hält die anderen nicht auf; alle Fehler stehen im Ergebnis.
+     */
     fun deliverDocument(
         context: Context,
         doc: ParsedScanDocument?,
@@ -65,44 +85,43 @@ class ScanDeliveryService {
         title: String,
         pdfFile: File,
         originalPhoto: File?,
-        settings: AppSettings
-    ): String {
-        val deliveredChannels = mutableListOf<String>()
-        val fatalErrors = mutableListOf<String>()
-        val softNotes = mutableListOf<String>()
+        settings: AppSettings,
+        alreadyDelivered: Set<DeliveryChannel> = emptySet(),
+        onDelivered: (DeliveryChannel) -> Unit = {}
+    ): DeliveryResult {
+        val delivered = alreadyDelivered.toMutableSet()
+        val errors = mutableListOf<String>()
+        val notes = mutableListOf<String>()
+
+        fun attempt(channel: DeliveryChannel, ignoreErrors: Boolean = false, send: () -> Unit) {
+            if (channel in delivered) return
+            try {
+                send()
+            } catch (e: Exception) {
+                if (ignoreErrors) {
+                    AppLogger.warn("Versand", "${channel.label} übersprungen (ignoriert): ${e.message}")
+                    notes.add("${channel.label} nicht erreichbar")
+                } else {
+                    AppLogger.error("Versand", "${channel.label} fehlgeschlagen", e)
+                    errors.add("${channel.label}: ${e.message ?: e.javaClass.simpleName}")
+                }
+                return
+            }
+            delivered.add(channel)
+            onDelivered(channel)
+        }
 
         if (settings.smtpEnabled) {
-            try {
-                sendViaSmtp(doc, mode, title, pdfFile, originalPhoto, settings)
-                deliveredChannels.add("E-Mail")
-            } catch (e: Exception) {
-                AppLogger.error("Versand/SMTP", "E-Mail-Versand fehlgeschlagen", e)
-                fatalErrors.add("SMTP: ${e.message}")
-            }
+            attempt(DeliveryChannel.SMTP) { sendViaSmtp(doc, mode, title, pdfFile, originalPhoto, settings) }
         }
-
         if (settings.telegramEnabled) {
-            try {
-                sendViaTelegram(mode, title, pdfFile, settings)
-                deliveredChannels.add("Telegram")
-            } catch (e: Exception) {
-                AppLogger.error("Versand/Telegram", "Telegram-Versand fehlgeschlagen", e)
-                fatalErrors.add("Telegram: ${e.message}")
-            }
+            attempt(DeliveryChannel.TELEGRAM) { sendViaTelegram(mode, title, pdfFile, settings) }
         }
-
         if (settings.webhookEnabled) {
-            try {
-                sendViaWebhook(doc, mode, title, pdfFile, settings)
-                deliveredChannels.add("Webhook")
-            } catch (e: Exception) {
-                AppLogger.error("Versand/Webhook", "Webhook-Versand fehlgeschlagen", e)
-                fatalErrors.add("Webhook: ${e.message}")
-            }
+            attempt(DeliveryChannel.WEBHOOK) { sendViaWebhook(doc, mode, title, pdfFile, settings) }
         }
-
         if (settings.shouldAutoPrint(mode)) {
-            try {
+            attempt(DeliveryChannel.PRINTER, ignoreErrors = settings.ippIgnoreErrors) {
                 IppPrintService().printPdf(
                     context = context,
                     pdfFile = pdfFile,
@@ -110,54 +129,40 @@ class ScanDeliveryService {
                     rawUri = settings.ippPrinterUri,
                     copies = settings.ippCopies
                 )
-                deliveredChannels.add("WLAN-Drucker")
-            } catch (e: Exception) {
-                if (settings.ippIgnoreErrors) {
-                    AppLogger.warn("Drucker", "Automatischer Druck übersprungen (ignoriert): ${e.message}")
-                    softNotes.add("Drucker nicht erreichbar")
-                } else {
-                    AppLogger.error("Drucker", "WLAN-Druck fehlgeschlagen", e)
-                    fatalErrors.add("Drucker: ${e.message}")
-                }
             }
         }
 
-        if (deliveredChannels.isEmpty() && fatalErrors.isNotEmpty()) {
-            throw RuntimeException(fatalErrors.joinToString(" | "))
-        }
-
-        val baseSummary = if (deliveredChannels.isEmpty()) {
-            "Nur lokal gespeichert"
-        } else {
-            "Ausgabe: ${deliveredChannels.joinToString(", ")}"
-        }
-
-        return if (softNotes.isEmpty()) {
-            baseSummary
-        } else {
-            "$baseSummary (${softNotes.joinToString(", ")})"
-        }
+        return DeliveryResult(delivered, errors, notes)
     }
 
     fun sendTestEmail(settings: AppSettings) {
-        ensureMailcapRegistered()
-        validateSmtp(settings)
-        val session = createSmtpSession(settings)
         val now = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.GERMANY).format(Date())
-        val message = MimeMessage(session).apply {
-            setFrom(InternetAddress(settings.smtpUsername))
-            setRecipients(Message.RecipientType.TO, InternetAddress.parse(settings.smtpRecipient))
-            setSubject("Oma-Helfer: Test-E-Mail erfolgreich", "UTF-8")
-            setText(
-                "Hallo!\n\nDer automatische Hintergrund-Versand aus der Oma-Helfer App funktioniert einwandfrei.\nZeitpunkt: $now",
-                "UTF-8"
-            )
-        }
-        sendWithClassLoader(message)
+        sendPlainEmail(
+            settings,
+            "Oma-Helfer: Test-E-Mail erfolgreich",
+            "Hallo!\n\nDer automatische Hintergrund-Versand aus der Oma-Helfer App funktioniert einwandfrei.\nZeitpunkt: $now"
+        )
         AppLogger.info("Versand/SMTP", "Test-E-Mail erfolgreich an ${settings.smtpRecipient} gesendet.")
     }
 
     fun sendTestTelegram(settings: AppSettings) {
+        sendPlainTelegram(settings, "Oma-Helfer Test: Telegram-Versand funktioniert!")
+        AppLogger.info("Versand/Telegram", "Test-Nachricht erfolgreich gesendet.")
+    }
+
+    fun sendPlainEmail(settings: AppSettings, subject: String, text: String) {
+        ensureMailcapRegistered()
+        validateSmtp(settings)
+        val message = MimeMessage(createSmtpSession(settings)).apply {
+            setFrom(InternetAddress(settings.smtpUsername))
+            setRecipients(Message.RecipientType.TO, InternetAddress.parse(settings.smtpRecipient))
+            setSubject(subject, "UTF-8")
+            setText(text, "UTF-8")
+        }
+        sendWithClassLoader(message)
+    }
+
+    fun sendPlainTelegram(settings: AppSettings, text: String) {
         if (settings.telegramBotToken.isBlank() || settings.telegramChatId.isBlank()) {
             throw IllegalStateException("Bitte Bot-Token und Chat-ID eintragen.")
         }
@@ -165,7 +170,7 @@ class ScanDeliveryService {
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("chat_id", settings.telegramChatId)
-            .addFormDataPart("text", "Oma-Helfer Test: Telegram-Versand funktioniert!")
+            .addFormDataPart("text", text)
             .build()
         val req = Request.Builder().url(url).post(body).build()
         httpClient.newCall(req).execute().use { resp ->
@@ -174,7 +179,6 @@ class ScanDeliveryService {
                 throw IllegalStateException("Telegram HTTP ${resp.code}: ${respBody.take(250)}")
             }
         }
-        AppLogger.info("Versand/Telegram", "Test-Nachricht erfolgreich gesendet.")
     }
 
     private fun sendViaSmtp(
